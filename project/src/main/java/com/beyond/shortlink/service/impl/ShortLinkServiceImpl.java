@@ -92,13 +92,17 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
     @Value("${short-link.stats.locale.amap-key}")
     private String statsLocaleAmapKey;
 
+    @Value("${short-link.domain.default}")
+    private String createShortLinkDefaultDomain;
+
     @Transactional(rollbackFor = Exception.class)
     @Override
     public ShortLinkCreateRespDTO createShortLink(ShortLinkCreateReqDTO requestParam) {
         String shortUri = generateSuffix(requestParam);
-        String fullShortUrl = requestParam.getDomain() + "/" + shortUri;
+        String fullShortUrl = createShortLinkDefaultDomain + "/" + shortUri;
 
         LinkDO linkDO = BeanUtil.toBean(requestParam, LinkDO.class);
+        linkDO.setDomain(createShortLinkDefaultDomain);
         linkDO.setShortUri(shortUri);
         linkDO.setFullShortUrl(fullShortUrl);
         linkDO.setEnableStatus(0);
@@ -575,7 +579,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
             String salted = requestParam.getOriginUrl() + UUID.fastUUID();
             String shortUri = HashUtil.hashToBase62(salted);
             if (!shortUriCreateCachePenetrationBloomFilter.contains(
-                    requestParam.getDomain() + "/" + shortUri
+                    createShortLinkDefaultDomain + "/" + shortUri
             )) {
                 return shortUri;
             }

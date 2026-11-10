@@ -13,6 +13,8 @@ spring:
       database: 1
 
 short-link:
+  domain:
+    default: nurl.ink:8001
   stats:
     locale:
       amap-key: ${AMAP_KEY:}

@@ -3,12 +3,15 @@ package com.beyond.shortlink.controller;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.beyond.shortlink.common.convention.result.Result;
 import com.beyond.shortlink.common.convention.result.Results;
+import com.beyond.shortlink.dto.req.ShortLinkBatchCreateReqDTO;
 import com.beyond.shortlink.dto.req.ShortLinkCreateReqDTO;
 import com.beyond.shortlink.dto.req.ShortLinkPageReqDTO;
 import com.beyond.shortlink.dto.req.ShortLinkUpdateReqDTO;
+import com.beyond.shortlink.dto.resp.ShortLinkBatchCreateRespDTO;
 import com.beyond.shortlink.dto.resp.ShortLinkCreateRespDTO;
 import com.beyond.shortlink.dto.resp.ShortLinkGroupCountQueryRespDTO;
 import com.beyond.shortlink.dto.resp.ShortLinkPageRespDTO;
+import com.beyond.shortlink.service.ShortLinkBatchCreateService;
 import com.beyond.shortlink.service.ShortLinkService;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
@@ -25,6 +28,7 @@ import java.util.List;
 public class ShortLinkController {
 
     private final ShortLinkService shortLinkService;
+    private final ShortLinkBatchCreateService shortLinkBatchCreateService;
 
     /**
      * 创建短链接
@@ -32,6 +36,14 @@ public class ShortLinkController {
     @PostMapping("/api/short-link/v1/create")
     public Result<ShortLinkCreateRespDTO> createShortLink(@RequestBody ShortLinkCreateReqDTO requestParam) {
         return Results.success(shortLinkService.createShortLink(requestParam));
+    }
+
+    /**
+     * 批量创建短链接
+     */
+    @PostMapping("/api/short-link/v1/create/batch")
+    public Result<ShortLinkBatchCreateRespDTO> batchCreateShortLink(@RequestBody ShortLinkBatchCreateReqDTO requestParam) {
+        return Results.success(shortLinkBatchCreateService.batchCreateShortLink(requestParam));
     }
 
     /**
