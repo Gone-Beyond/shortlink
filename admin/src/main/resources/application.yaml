@@ -13,3 +13,6 @@ spring:
       port: 6379
       password: ${DEV_PASSWORD}
       database: 1
+short-link:
+  group:
+    max-num: 20
