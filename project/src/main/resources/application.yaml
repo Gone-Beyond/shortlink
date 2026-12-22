@@ -18,3 +18,12 @@ short-link:
   stats:
     locale:
       amap-key: ${AMAP_KEY:}
+  goto-domain:
+    white-list:
+      enable: true
+      names: 百度、知乎、哔哩哔哩、GitHub
+      details:
+        - baidu.com
+        - zhihu.com
+        - bilibili.com
+        - github.com

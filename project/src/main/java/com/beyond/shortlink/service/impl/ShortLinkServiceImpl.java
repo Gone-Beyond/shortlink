@@ -21,6 +21,7 @@ import com.beyond.shortlink.common.constant.RedisKeyConstant;
 import com.beyond.shortlink.common.convention.exception.ClientException;
 import com.beyond.shortlink.common.convention.exception.ServiceException;
 import com.beyond.shortlink.common.enums.ValidDateTypeEnum;
+import com.beyond.shortlink.config.GotoDomainWhiteListConfiguration;
 import com.beyond.shortlink.dao.entity.*;
 import com.beyond.shortlink.dao.mapper.*;
 import com.beyond.shortlink.dto.req.ShortLinkCreateReqDTO;
@@ -97,6 +98,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
     private final LinkAccessLogsMapper linkAccessLogsMapper;
     private final LinkStatsTodayMapper linkStatsTodayMapper;
     private final TransactionTemplate transactionTemplate;
+    private final GotoDomainWhiteListConfiguration gotoDomainWhiteListConfiguration;
 
     @Value("${short-link.stats.locale.amap-key}")
     private String statsLocaleAmapKey;
@@ -110,6 +112,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
     @Override
     public ShortLinkCreateRespDTO createShortLink(ShortLinkCreateReqDTO requestParam) {
 
+        verifyWhiteList(requestParam.getOriginUrl());
         String shortUri = generateSuffix(requestParam);
         String fullShortUrl = createShortLinkDefaultDomain + "/" + shortUri;
 
@@ -201,6 +204,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
     //   不然 事务【锁】  锁 -（这里SQL还没提交 “影子”有问题  锁加了个寂寞）-事务
     @Override
     public void updateShortLink(ShortLinkUpdateReqDTO requestParam) {
+        verifyWhiteList(requestParam.getOriginUrl());
         boolean permanent = Objects.equals(requestParam.getValidDateType(), ValidDateTypeEnum.PERMANENT.getType());
         LocalDateTime validDate = permanent ? null : requestParam.getValidDate();
         if (!permanent && validDate == null) {
@@ -712,5 +716,30 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
         // 2 ---->  后台任务解决
         // 1-----> SQL DB  看看有没有  由于加盐了  只要只1不2（即bloom容量OK）那么
         // 攻击者想1-----> SQL DB 打崩 基本不可能  因为 + UUID.fastUUID();
+    }
+
+    /**
+     * 校验原始链接域名白名单
+     */
+    private void verifyWhiteList(String originUrl) {
+
+        String domain = LinkUtil.extractDomain(originUrl);
+
+        if (StrUtil.isBlank(domain)) {
+            throw new ClientException("原始链接格式错误");
+        }
+
+        // 未开启白名单，跳过域名限制
+        if (!gotoDomainWhiteListConfiguration.isEnable()) {
+            return;
+        }
+
+        List<String> details = gotoDomainWhiteListConfiguration.getDetails();
+
+        if (!details.contains(domain)) {
+            throw new ClientException(
+                    "暂不支持该网站，仅支持："
+                            + gotoDomainWhiteListConfiguration.getNames());
+        }
     }
 }

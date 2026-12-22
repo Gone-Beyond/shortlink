@@ -2,8 +2,10 @@ package com.beyond.shortlink.toolkit;
 
 import jakarta.servlet.http.HttpServletRequest;
 
+import java.net.URI;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Locale;
 
 /**
  * 短链接工具类
@@ -134,5 +136,44 @@ public class LinkUtil {
     public static String getNetwork(HttpServletRequest request) {
         String actualIp = getActualIp(request);
         return actualIp.startsWith("192.168.") || actualIp.startsWith("10.") ? "WIFI" : "Mobile";
+    }
+
+
+    /**
+     * 提取原始链接域名
+     */
+    public static String extractDomain(String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+
+        try {
+            URI uri = URI.create(url);
+
+            String scheme = uri.getScheme();
+            String domain = uri.getHost();
+
+            if (domain == null || uri.getRawUserInfo() != null) {
+                return null;
+            }
+
+            // 仅允许 HTTP 和 HTTPS
+            if (!"http".equalsIgnoreCase(scheme)
+                    && !"https".equalsIgnoreCase(scheme)) {
+                return null;
+            }
+
+            domain = domain.toLowerCase(Locale.ROOT);
+
+            // 去除 www. 前缀
+            if (domain.startsWith("www.")) {
+                domain = domain.substring(4);
+            }
+
+            return domain;
+
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 }
