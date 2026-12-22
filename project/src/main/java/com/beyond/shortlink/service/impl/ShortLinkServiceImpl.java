@@ -17,6 +17,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.beyond.shortlink.common.constant.RedisKeyConstant;
 import com.beyond.shortlink.common.convention.exception.ClientException;
 import com.beyond.shortlink.common.convention.exception.ServiceException;
 import com.beyond.shortlink.common.enums.ValidDateTypeEnum;
@@ -43,6 +44,7 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.redisson.api.RBloomFilter;
 import org.redisson.api.RLock;
+import org.redisson.api.RReadWriteLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
@@ -50,10 +52,12 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.net.URI;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -70,6 +74,8 @@ import static com.beyond.shortlink.common.constant.ShortLinkConstant.AMAP_REMOTE
 @Service
 @RequiredArgsConstructor
 public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implements ShortLinkService {
+
+    // ==================== 常量与依赖 ====================
 
     /**
      * 原子完成每日去重和过期时间设置，避免只写入集合却未设置过期时间
@@ -90,6 +96,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
     private final LinkNetworkStatsMapper linkNetworkStatsMapper;
     private final LinkAccessLogsMapper linkAccessLogsMapper;
     private final LinkStatsTodayMapper linkStatsTodayMapper;
+    private final TransactionTemplate transactionTemplate;
 
     @Value("${short-link.stats.locale.amap-key}")
     private String statsLocaleAmapKey;
@@ -97,9 +104,12 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
     @Value("${short-link.domain.default}")
     private String createShortLinkDefaultDomain;
 
+    // ==================== 1. 创建短链接 ====================
+
     @Transactional(rollbackFor = Exception.class)
     @Override
     public ShortLinkCreateRespDTO createShortLink(ShortLinkCreateReqDTO requestParam) {
+
         String shortUri = generateSuffix(requestParam);
         String fullShortUrl = createShortLinkDefaultDomain + "/" + shortUri;
 
@@ -149,6 +159,8 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
                 .build();
     }
 
+    // ==================== 2. 查询短链接 ====================
+
     @Override
     public IPage<ShortLinkPageRespDTO> pageShortLink(ShortLinkPageReqDTO requestParam) {
         Page<ShortLinkPageRespDTO> page = new Page<>(requestParam.getCurrent(), requestParam.getSize());
@@ -167,117 +179,134 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
         return BeanUtil.copyToList(shortLinkList, ShortLinkGroupCountQueryRespDTO.class);
     }
 
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void updateShortLink(ShortLinkUpdateReqDTO requestParam) {
+    // ==================== 3. 修改短链接 ====================
 
+
+    //FIXME 个人感悟
+    // runner1 ----------
+    // runner2 ----------
+    //  怎么理解 事务和锁的关系？
+    // 1   事务
+    // runner1 ---------
+    //           \---/   一条直线就是一个线程  事务像是这一部分
+    //                   腾空而起  或者说像影子  commit的时候影子
+    //                   才覆盖本体  commit之前就相当于没有事务（不包括redis）
+    // runner2 ----继续-----
+    // 2 锁
+    // runner1 --【----】----  直接卡住这里
+    // runner2 --等【----】----
+    //  很明显  事务是“积攒”而且影响单线  锁直接卡住所有的除了owner
+    //   语义就是  要一致性 还是 要不许并发
+    //   所以这里有问题  锁【事务】  是最佳组合  锁掩盖了SQL\--- 这一段的数据腾空
+    //   不然 事务【锁】  锁 -（这里SQL还没提交 “影子”有问题  锁加了个寂寞）-事务
+    @Override
+    public void updateShortLink(ShortLinkUpdateReqDTO requestParam) {
+        boolean permanent = Objects.equals(requestParam.getValidDateType(), ValidDateTypeEnum.PERMANENT.getType());
+        LocalDateTime validDate = permanent ? null : requestParam.getValidDate();
+        if (!permanent && validDate == null) {
+            throw new ClientException("自定义有效期不能为空");
+        }
+
+        LinkDO oldLink;
+        if (Objects.equals(requestParam.getOriginGid(), requestParam.getGid())) {
+            oldLink = transactionTemplate.execute(status -> doUpdateShortLink(requestParam, validDate));
+        } else {
+            // 换组时，从读取累计统计到事务结束都要阻止并发的统计更新。
+            String key = String.format(LOCK_GID_UPDATE_KEY, requestParam.getFullShortUrl());
+            RLock writeLock = redissonClient.getReadWriteLock(key).writeLock();
+            if (!writeLock.tryLock()) {
+                throw new ClientException("短链接正在被使用，请稍后再试");
+            }
+            try {
+                oldLink = transactionTemplate.execute(status -> doUpdateShortLink(requestParam, validDate));
+            } finally {
+                writeLock.unlock();
+            }
+        }
+        invalidateShortLinkCache(Objects.requireNonNull(oldLink), requestParam, validDate);
+    }
+
+    private void invalidateShortLinkCache(LinkDO oldLink, ShortLinkUpdateReqDTO requestParam, LocalDateTime validDate) {
+        // 事务成功后，用本次更新前的记录判断哪些缓存需要失效。
+        if (!Objects.equals(oldLink.getOriginUrl(), requestParam.getOriginUrl())
+                || !Objects.equals(oldLink.getValidDateType(), requestParam.getValidDateType())
+                || !Objects.equals(oldLink.getValidDate(), validDate)) {
+            stringRedisTemplate.delete(String.format(GOTO_SHORT_LINK_KEY, requestParam.getFullShortUrl()));
+        }
+
+        boolean oldLinkExpired = oldLink.getValidDate() != null
+                && LinkUtil.getLinkCacheValidTime(oldLink.getValidDate()) <= 0;
+        if (oldLinkExpired && LinkUtil.getLinkCacheValidTime(validDate) > 0) {
+            stringRedisTemplate.delete(String.format(IS_NULL_GOTO_SHORT_LINK_KEY, requestParam.getFullShortUrl()));
+        }
+    }
+
+    private LinkDO doUpdateShortLink(ShortLinkUpdateReqDTO requestParam, LocalDateTime validDate) {
         LambdaQueryWrapper<LinkDO> queryWrapper = Wrappers.lambdaQuery(LinkDO.class)
                 .eq(LinkDO::getGid, requestParam.getOriginGid())
                 .eq(LinkDO::getFullShortUrl, requestParam.getFullShortUrl())
                 .eq(LinkDO::getDelFlag, 0)
                 .eq(LinkDO::getEnableStatus, 0);
 
-        LinkDO hasLinkDO = baseMapper.selectOne(queryWrapper);
-
-        if (hasLinkDO == null) {
+        LinkDO oldLink = baseMapper.selectOne(queryWrapper);
+        if (oldLink == null) {
             throw new ClientException("短链接记录不存在");
-
         }
 
-        boolean originUrlChanged = !Objects.equals(
-                hasLinkDO.getOriginUrl(),
-                requestParam.getOriginUrl());
-
-
-
-        // 判断有效期类型是否发生变化
-        boolean validDateTypeChanged = !Objects.equals(
-                hasLinkDO.getValidDateType(),
-                requestParam.getValidDateType());
-
-        // 判断有效期时间是否发生变化
-        boolean validDateChanged = !Objects.equals(
-                hasLinkDO.getValidDate(),
-                requestParam.getValidDate());
-
-        // 判断原短链接是否已经过期
-        boolean oldLinkExpired = hasLinkDO.getValidDate() != null
-                && LinkUtil.getLinkCacheValidTime(hasLinkDO.getValidDate()) <= 0;
-
-        // 判断是否为永久有效
-        boolean permanent = Objects.equals(
-                requestParam.getValidDateType(),
-                ValidDateTypeEnum.PERMANENT.getType());
-
-        // 判断修改后的短链接是否有效
-        boolean newLinkValid = permanent
-                || (requestParam.getValidDate() != null
-                && LinkUtil.getLinkCacheValidTime(requestParam.getValidDate()) > 0);
-
-
-        String favicon = originUrlChanged
-                ? getFavicon(requestParam.getOriginUrl())
-                : hasLinkDO.getFavicon();
+        boolean originUrlChanged = !Objects.equals(oldLink.getOriginUrl(), requestParam.getOriginUrl());
+        String favicon = originUrlChanged ? getFavicon(requestParam.getOriginUrl()) : oldLink.getFavicon();
 
         if (Objects.equals(requestParam.getOriginGid(), requestParam.getGid())) {
-            // 2. 不换分组：在原表里直接 UPDATE
             LambdaUpdateWrapper<LinkDO> updateWrapper = Wrappers.lambdaUpdate(LinkDO.class)
+                    .eq(LinkDO::getId, oldLink.getId())
                     .eq(LinkDO::getGid, requestParam.getOriginGid())
                     .eq(LinkDO::getFullShortUrl, requestParam.getFullShortUrl())
                     .eq(LinkDO::getDelFlag, 0)
                     .eq(LinkDO::getEnableStatus, 0)
-                    .set(permanent, LinkDO::getValidDate, null)
-                    .set(!permanent && requestParam.getValidDate() != null, LinkDO::getValidDate, requestParam.getValidDate())
+                    .set(LinkDO::getValidDate, validDate)
                     .set(originUrlChanged, LinkDO::getFavicon, favicon);
             LinkDO linkDO = LinkDO.builder()
                     .originUrl(requestParam.getOriginUrl())
                     .describe(requestParam.getDescribe())
                     .validDateType(requestParam.getValidDateType())
                     .build();
-            baseMapper.update(linkDO, updateWrapper);
-        } else {
-            // 3. 换分组：先删旧表，再插新表
-            LambdaQueryWrapper<LinkDO> deleteWrapper = Wrappers.lambdaQuery(LinkDO.class)
-                    .eq(LinkDO::getGid, requestParam.getOriginGid())
-                    .eq(LinkDO::getFullShortUrl, requestParam.getFullShortUrl());
-            baseMapper.delete(deleteWrapper);
-
-            hasLinkDO.setId(null);
-            hasLinkDO.setGid(requestParam.getGid());
-            hasLinkDO.setOriginUrl(requestParam.getOriginUrl());
-            hasLinkDO.setDescribe(requestParam.getDescribe());
-            hasLinkDO.setValidDateType(requestParam.getValidDateType());
-            hasLinkDO.setValidDate(permanent ? null : requestParam.getValidDate());
-            hasLinkDO.setFavicon(favicon);
-
-            baseMapper.insert(hasLinkDO);
-
-            // 4. 路由表改 gid（按 full_short_url 分表，短码没变，不用搬家）
-            LambdaUpdateWrapper<LinkGotoDO> gotoUpdateWrapper = Wrappers.lambdaUpdate(LinkGotoDO.class)
-                    .eq(LinkGotoDO::getFullShortUrl, requestParam.getFullShortUrl())
-                    .eq(LinkGotoDO::getGid, requestParam.getOriginGid())
-                    .set(LinkGotoDO::getGid, requestParam.getGid());
-            linkGotoMapper.update(null, gotoUpdateWrapper);
-
-
+            if (baseMapper.update(linkDO, updateWrapper) != 1) {
+                throw new ServiceException("短链接更新失败");
+            }
+            return oldLink;
         }
 
-        // 原始链接、有效期类型、有效期时间发生变化，删除短链接跳转缓存
-        if (originUrlChanged || validDateTypeChanged || validDateChanged) {
-            stringRedisTemplate.delete(
-                    String.format(GOTO_SHORT_LINK_KEY, requestParam.getFullShortUrl()));
+        // 按原分片键删除旧记录，复制到新分组，保留 oldLink 用于判断缓存变化。
+        if (baseMapper.delete(queryWrapper.eq(LinkDO::getId, oldLink.getId())) != 1) {
+            throw new ServiceException("旧分组短链接删除失败");
+        }
+        LinkDO newLink = BeanUtil.copyProperties(oldLink, LinkDO.class);
+        newLink.setId(null);
+        newLink.setGid(requestParam.getGid());
+        newLink.setOriginUrl(requestParam.getOriginUrl());
+        newLink.setDescribe(requestParam.getDescribe());
+        newLink.setValidDateType(requestParam.getValidDateType());
+        newLink.setValidDate(validDate);
+        newLink.setFavicon(favicon);
+        if (baseMapper.insert(newLink) != 1) {
+            throw new ServiceException("新分组短链接插入失败");
         }
 
-    // 原短链接已过期，修改后重新生效，删除空值缓存
-        if (oldLinkExpired && newLinkValid) {
-            stringRedisTemplate.delete(
-                    String.format(IS_NULL_GOTO_SHORT_LINK_KEY, requestParam.getFullShortUrl()));
+        LambdaUpdateWrapper<LinkGotoDO> gotoUpdateWrapper = Wrappers.lambdaUpdate(LinkGotoDO.class)
+                .eq(LinkGotoDO::getFullShortUrl, requestParam.getFullShortUrl())
+                .eq(LinkGotoDO::getGid, requestParam.getOriginGid())
+                .set(LinkGotoDO::getGid, requestParam.getGid());
+        if (linkGotoMapper.update(null, gotoUpdateWrapper) != 1) {
+            throw new ServiceException("短链接路由更新失败");
         }
-
+        return oldLink;
     }
+
+    // ==================== 4. 短链接跳转 ====================
 
     @Override
     public void restoreUrl(String shortUri, ServletRequest request, ServletResponse response) {
+
 
         String serverName = request.getServerName();
         String serverPort = Optional.of(request.getServerPort())
@@ -295,7 +324,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
         String originUrlStr = stringRedisTemplate.opsForValue().get(goToShortLinkKey);
         // 只 get 一次，避免 hasKey 和 get 之间 key 过期
         if (StrUtil.isNotBlank(originUrlStr)) {
-            shortLinkStats(fullShortUrl, null, request, response);
+            shortLinkStats(fullShortUrl, request, response);
             redirect((HttpServletResponse) response, fullShortUrl, originUrlStr);
             return;
         }
@@ -317,7 +346,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
         try {
             originUrlStr = stringRedisTemplate.opsForValue().get(goToShortLinkKey);
             if (StrUtil.isNotBlank(originUrlStr)) {
-                shortLinkStats(fullShortUrl, null, request, response);
+                shortLinkStats(fullShortUrl, request, response);
                 redirect((HttpServletResponse) response, fullShortUrl, originUrlStr);
                 return;
             }
@@ -366,14 +395,20 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
                     linkDO.getOriginUrl(),
                     cacheValidTime,
                     TimeUnit.MILLISECONDS);
-            shortLinkStats(fullShortUrl, linkGotoDO.getGid(), request, response);
+
+
+            shortLinkStats(fullShortUrl, request, response);
+            //FIXME  这里也神了  应该是短暂允许修改了 linkDO SQL的originLink但是我这里依旧可以跳转
             redirect((HttpServletResponse) response, fullShortUrl, linkDO.getOriginUrl());
+
 
         } finally {
             lock.unlock();
         }
 
     }
+
+    // ==================== 5. 网站信息获取 ====================
 
     @Override
     public String getTitleByUrl(String url) {
@@ -407,20 +442,23 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
         }
     }
 
-    private void shortLinkStats(String fullShortUrl, String gid, ServletRequest request, ServletResponse response) {
+    // ==================== 6. 访问统计 ====================
+
+    private void shortLinkStats(String fullShortUrl, ServletRequest request, ServletResponse response) {
+
+
         AtomicBoolean uvFirstFlag = new AtomicBoolean();
         Cookie[] cookies = ((HttpServletRequest) request).getCookies();
         AtomicReference<String> uv = new AtomicReference<>();
         try {
-            if (StrUtil.isBlank(gid)) {
-                LinkGotoDO linkGoto = linkGotoMapper.selectOne(Wrappers.lambdaQuery(LinkGotoDO.class)
-                        .eq(LinkGotoDO::getFullShortUrl, fullShortUrl));
-                if (linkGoto == null) {
-                    log.warn("短链接路由不存在，无法记录访问统计：{}", fullShortUrl);
-                    return;
-                }
-                gid = linkGoto.getGid();
-            }
+            String remoteAddr;
+            boolean uipFirstFlag;
+            ZonedDateTime accessTime;
+            LocalDate today;
+            Long dailyUvAdded;
+            Long dailyUipAdded;
+
+            // 2. 总 UV 去重（基于 uv Cookie + Redis Set）
             Runnable addResponseCookieTask = () -> {
                 uv.set(UUID.fastUUID().toString());
                 Cookie uvCookie = new Cookie("uv", uv.get());
@@ -444,33 +482,35 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
                 addResponseCookieTask.run();
             }
 
-            String remoteAddr = LinkUtil.getActualIp((HttpServletRequest) request);
+            // 3. 总 UIP 去重（基于真实 IP + Redis Set）
+            remoteAddr = LinkUtil.getActualIp((HttpServletRequest) request);
             Long uipAdded = stringRedisTemplate.opsForSet().add(SHORT_LINK_STATS_UIP_KEY + fullShortUrl, remoteAddr);
-            boolean uipFirstFlag = uipAdded != null && uipAdded > 0L;
+            uipFirstFlag = uipAdded != null && uipAdded > 0L;
 
-            ZonedDateTime accessTime = ZonedDateTime.now();
-            LocalDate today = accessTime.toLocalDate();
+
+            if (!incrementLinkStats(fullShortUrl, uvFirstFlag, uipFirstFlag)) return;
+
+            // 4. 今日 UV / 今日 UIP 去重（Lua 原子执行 SADD + EXPIREAT）
+            accessTime = ZonedDateTime.now();
+            today = accessTime.toLocalDate();
             // 多保留一天，保证当天内再次访问不会因提前过期而重复计数。
             long expireAt = today.plusDays(2).atStartOfDay(accessTime.getZone()).toEpochSecond();
-            Long dailyUvAdded = stringRedisTemplate.execute(DAILY_STATS_SCRIPT,
-                    Collections.singletonList(SHORT_LINK_STATS_DAILY_UV_KEY + today + ":" + fullShortUrl),
+            dailyUvAdded = stringRedisTemplate.execute(DAILY_STATS_SCRIPT,
+                    Collections.singletonList(RedisKeyConstant.SHORT_LINK_STATS_DAILY_UV_KEY + today + ":" + fullShortUrl),
                     uv.get(), String.valueOf(expireAt));
-            Long dailyUipAdded = stringRedisTemplate.execute(DAILY_STATS_SCRIPT,
-                    Collections.singletonList(SHORT_LINK_STATS_DAILY_UIP_KEY + today + ":" + fullShortUrl),
+            dailyUipAdded = stringRedisTemplate.execute(DAILY_STATS_SCRIPT,
+                    Collections.singletonList(RedisKeyConstant.SHORT_LINK_STATS_DAILY_UIP_KEY + today + ":" + fullShortUrl),
                     remoteAddr, String.valueOf(expireAt));
             if (dailyUvAdded == null || dailyUipAdded == null) {
                 throw new IllegalStateException("每日访问统计去重未返回结果");
             }
-            int updated = baseMapper.incrementLinkStats(gid, fullShortUrl,
-                    uvFirstFlag.get() ? 1 : 0, uipFirstFlag ? 1 : 0);
-            if (updated == 0) {
-                log.warn("短链接记录不存在，无法记录访问统计：{}，分组：{}", fullShortUrl, gid);
-                return;
-            }
+            // 5. 更新今日统计表
+
             linkStatsTodayMapper.incrementTodayStats(fullShortUrl, today,
                     Long.valueOf(1L).equals(dailyUvAdded) ? 1 : 0,
                     Long.valueOf(1L).equals(dailyUipAdded) ? 1 : 0);
 
+            // 6. 更新按小时 / 星期统计表
             Date now = Date.from(accessTime.toInstant());
             int hour = DateUtil.hour(now, true);
             Week week = DateUtil.dayOfWeekEnum(now);
@@ -485,6 +525,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
                     .date(now)
                     .build();
             linkAccessStatsMapper.shortLinkStats(linkAccessStatsDO);
+            // 7. 调高德 API 查 IP 归属地并记录地区统计表
             Map<String, Object> localeParamMap = new HashMap<>();
             localeParamMap.put("key", statsLocaleAmapKey);
             localeParamMap.put("ip", remoteAddr);
@@ -507,6 +548,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
                         .build();
                 linkLocaleStatsMapper.shortLinkLocaleState(linkLocaleStatsDO);
             }
+            // 8. 记录 OS / 浏览器 / 设备 / 网络统计及访问明细日志
             String os = LinkUtil.getOs((HttpServletRequest) request);
             LinkOsStatsDO linkOsStatsDO = LinkOsStatsDO.builder()
                     .os(os)
@@ -553,6 +595,45 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
             linkAccessLogsMapper.insert(linkAccessLogsDO);
         } catch (Throwable ex) {
             log.error("短链接访问量统计异常", ex);
+        }
+    }
+
+
+    // ==================== 7. 私有辅助方法 ====================
+
+    private boolean incrementLinkStats(String fullShortUrl, AtomicBoolean uvFirstFlag, boolean uipFirstFlag) {
+
+        String gidUpdateLock = String.format(LOCK_GID_UPDATE_KEY, fullShortUrl);
+
+        RReadWriteLock readWriteLock = redissonClient.getReadWriteLock(gidUpdateLock);
+
+        RLock readLock = readWriteLock.readLock();
+
+        readLock.lock();
+
+        try {
+
+            LambdaQueryWrapper<LinkGotoDO> queryWrapper = Wrappers.lambdaQuery(LinkGotoDO.class)
+                    .eq(LinkGotoDO::getFullShortUrl, fullShortUrl);
+
+            LinkGotoDO linkGotoDO = linkGotoMapper.selectOne(queryWrapper);
+
+            if (linkGotoDO == null) {
+                log.warn("短链接路由不存在，无法记录访问统计：{}", fullShortUrl);
+                return false;
+            }
+
+            String gid = linkGotoDO.getGid();
+
+            int updated = baseMapper.incrementLinkStats(gid, fullShortUrl,
+                    uvFirstFlag.get() ? 1 : 0, uipFirstFlag ? 1 : 0);
+            if (updated == 0) {
+                log.warn("短链接记录不存在，无法记录访问统计：{}，分组：{}", fullShortUrl, gid);
+                return false;
+            }
+            return true;
+        } finally {
+            readLock.unlock();
         }
     }
 

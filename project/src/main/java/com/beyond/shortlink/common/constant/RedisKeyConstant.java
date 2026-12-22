@@ -11,6 +11,12 @@ public class RedisKeyConstant {
     public static final String GOTO_SHORT_LINK_KEY = "short-link:goto:%s";
 
     /**
+     * 短链接变更分组读写锁
+     */
+    public static final String LOCK_GID_UPDATE_KEY =
+            "short-link:lock:update-gid:%s";
+
+    /**
      * 短链接跳转分布式锁 key，后面拼 fullShortUrl
      */
     public static final String LOCK_GOTO_SHORT_LINK_KEY = "short-link:lock:goto:%s";
