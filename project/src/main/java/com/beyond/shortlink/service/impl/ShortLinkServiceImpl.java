@@ -17,9 +17,9 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.beyond.shortlink.common.constant.RedisKeyConstant;
 import com.beyond.shortlink.common.convention.exception.ClientException;
 import com.beyond.shortlink.common.convention.exception.ServiceException;
+import com.beyond.shortlink.common.enums.ValidDateTypeEnum;
 import com.beyond.shortlink.dao.entity.*;
 import com.beyond.shortlink.dao.mapper.*;
 import com.beyond.shortlink.dto.req.ShortLinkCreateReqDTO;
@@ -71,7 +71,9 @@ import static com.beyond.shortlink.common.constant.ShortLinkConstant.AMAP_REMOTE
 @RequiredArgsConstructor
 public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implements ShortLinkService {
 
-    /** 原子完成每日去重和过期时间设置，避免只写入集合却未设置过期时间 */
+    /**
+     * 原子完成每日去重和过期时间设置，避免只写入集合却未设置过期时间
+     */
     private static final DefaultRedisScript<Long> DAILY_STATS_SCRIPT = new DefaultRedisScript<>(
             "local added = redis.call('SADD', KEYS[1], ARGV[1]); " +
                     "redis.call('EXPIREAT', KEYS[1], ARGV[2]); return added", Long.class);
@@ -186,6 +188,33 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
                 hasLinkDO.getOriginUrl(),
                 requestParam.getOriginUrl());
 
+
+
+        // 判断有效期类型是否发生变化
+        boolean validDateTypeChanged = !Objects.equals(
+                hasLinkDO.getValidDateType(),
+                requestParam.getValidDateType());
+
+        // 判断有效期时间是否发生变化
+        boolean validDateChanged = !Objects.equals(
+                hasLinkDO.getValidDate(),
+                requestParam.getValidDate());
+
+        // 判断原短链接是否已经过期
+        boolean oldLinkExpired = hasLinkDO.getValidDate() != null
+                && LinkUtil.getLinkCacheValidTime(hasLinkDO.getValidDate()) <= 0;
+
+        // 判断是否为永久有效
+        boolean permanent = Objects.equals(
+                requestParam.getValidDateType(),
+                ValidDateTypeEnum.PERMANENT.getType());
+
+        // 判断修改后的短链接是否有效
+        boolean newLinkValid = permanent
+                || (requestParam.getValidDate() != null
+                && LinkUtil.getLinkCacheValidTime(requestParam.getValidDate()) > 0);
+
+
         String favicon = originUrlChanged
                 ? getFavicon(requestParam.getOriginUrl())
                 : hasLinkDO.getFavicon();
@@ -197,13 +226,13 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
                     .eq(LinkDO::getFullShortUrl, requestParam.getFullShortUrl())
                     .eq(LinkDO::getDelFlag, 0)
                     .eq(LinkDO::getEnableStatus, 0)
-                    .set(Objects.equals(requestParam.getValidDateType(), 0), LinkDO::getValidDate, null)
+                    .set(permanent, LinkDO::getValidDate, null)
+                    .set(!permanent && requestParam.getValidDate() != null, LinkDO::getValidDate, requestParam.getValidDate())
                     .set(originUrlChanged, LinkDO::getFavicon, favicon);
             LinkDO linkDO = LinkDO.builder()
                     .originUrl(requestParam.getOriginUrl())
                     .describe(requestParam.getDescribe())
                     .validDateType(requestParam.getValidDateType())
-                    .validDate(requestParam.getValidDate())
                     .build();
             baseMapper.update(linkDO, updateWrapper);
         } else {
@@ -218,8 +247,9 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
             hasLinkDO.setOriginUrl(requestParam.getOriginUrl());
             hasLinkDO.setDescribe(requestParam.getDescribe());
             hasLinkDO.setValidDateType(requestParam.getValidDateType());
-            hasLinkDO.setValidDate(requestParam.getValidDate());
+            hasLinkDO.setValidDate(permanent ? null : requestParam.getValidDate());
             hasLinkDO.setFavicon(favicon);
+
             baseMapper.insert(hasLinkDO);
 
             // 4. 路由表改 gid（按 full_short_url 分表，短码没变，不用搬家）
@@ -232,9 +262,17 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
 
         }
 
-        stringRedisTemplate.delete(String.format(RedisKeyConstant.GOTO_SHORT_LINK_KEY, requestParam.getFullShortUrl()));
-        stringRedisTemplate.delete(
-                String.format(IS_NULL_GOTO_SHORT_LINK_KEY, requestParam.getFullShortUrl()));
+        // 原始链接、有效期类型、有效期时间发生变化，删除短链接跳转缓存
+        if (originUrlChanged || validDateTypeChanged || validDateChanged) {
+            stringRedisTemplate.delete(
+                    String.format(GOTO_SHORT_LINK_KEY, requestParam.getFullShortUrl()));
+        }
+
+    // 原短链接已过期，修改后重新生效，删除空值缓存
+        if (oldLinkExpired && newLinkValid) {
+            stringRedisTemplate.delete(
+                    String.format(IS_NULL_GOTO_SHORT_LINK_KEY, requestParam.getFullShortUrl()));
+        }
 
     }
 
