@@ -16,3 +16,8 @@ spring:
 short-link:
   group:
     max-num: 20
+
+  flow-limit:
+    enable: true
+    time-window: 10
+    max-access-count: 20

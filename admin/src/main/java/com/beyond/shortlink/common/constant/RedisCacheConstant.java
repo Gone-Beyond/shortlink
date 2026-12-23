@@ -21,4 +21,10 @@ public class RedisCacheConstant {
      * 用户登录缓存标识
      */
     public static final String USER_LOGIN_KEY = "short-link:login:";
+
+    /**
+     * 用户请求流量限制计数器
+     */
+    public static final String USER_FLOW_RISK_CONTROL_KEY =
+            "short-link:user-flow-risk-control:%s";
 }
