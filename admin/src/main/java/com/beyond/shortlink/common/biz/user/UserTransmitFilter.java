@@ -26,30 +26,43 @@ public class UserTransmitFilter implements Filter {
     @Override
     public void doFilter(ServletRequest servletRequest, ServletResponse servletResponse, FilterChain filterChain)
             throws IOException, ServletException {
+
         HttpServletRequest request = (HttpServletRequest) servletRequest;
+
         try {
+
             if (!isIgnore(request.getRequestURI(), request.getMethod())) {
                 String username = request.getHeader("username");
                 String token = request.getHeader("token");
+
                 if (!StrUtil.isAllNotBlank(username, token)) {
-                    returnJson((HttpServletResponse) servletResponse,
+                    returnJson((HttpServletResponse)servletResponse,
                             Results.failure(USER_TOKEN_FAIL.code(), USER_TOKEN_FAIL.message()));
                     return;
                 }
+
                 Object userInfoJson = stringRedisTemplate.opsForHash().get(USER_LOGIN_KEY + username, token);
+
                 if (userInfoJson == null) {
-                    returnJson((HttpServletResponse) servletResponse,
+                    returnJson((HttpServletResponse)servletResponse,
                             Results.failure(USER_TOKEN_FAIL.code(), USER_TOKEN_FAIL.message()));
                     return;
                 }
+
                 UserContext.setUser(JSONUtil.toBean(userInfoJson.toString(), UserInfoDTO.class));
+
             }
 
             filterChain.doFilter(servletRequest, servletResponse);
+
+
         } finally {
             UserContext.removeUser();
         }
+
     }
+
+
 
     /**
      * 只放行指定方法的公开接口，注册和修改用户共用路径。
@@ -65,4 +78,6 @@ public class UserTransmitFilter implements Filter {
         response.setContentType("application/json;charset=UTF-8");
         response.getWriter().write(JSONUtil.toJsonStr(result));
     }
+
+
 }

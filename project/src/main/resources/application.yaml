@@ -13,6 +13,19 @@ spring:
       database: 1
 
 short-link:
+
+  domain:
+    default: nurl.ink:8001
   stats:
+    stream-enabled: true
     locale:
       amap-key: ${AMAP_KEY:}
+  goto-domain:
+    white-list:
+      enable: true
+      names: 百度、知乎、哔哩哔哩、GitHub
+      details:
+        - baidu.com
+        - zhihu.com
+        - bilibili.com
+        - github.com

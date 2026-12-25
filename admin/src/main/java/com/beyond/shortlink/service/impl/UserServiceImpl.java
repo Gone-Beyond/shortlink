@@ -29,6 +29,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static com.beyond.shortlink.common.constant.RedisCacheConstant.LOCK_USER_REGISTER_KEY;
@@ -79,7 +80,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, UserDO> implements 
             throw new ClientException(USER_NAME_EXIST);
         }
 
-        RLock lock = redissonClient.getLock(LOCK_USER_REGISTER_KEY + requestParam.getUsername());
+        RLock lock = redissonClient.getLock(String.format(LOCK_USER_REGISTER_KEY, requestParam.getUsername()));
         if (!lock.tryLock()) {
             throw new ClientException(USER_EXIST);
         }
@@ -129,8 +130,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, UserDO> implements 
         }
 
         String loginKey = USER_LOGIN_KEY + requestParam.getUsername();
-        if (Boolean.TRUE.equals(stringRedisTemplate.hasKey(loginKey))) {
-            throw new ClientException("用户已登录");
+
+        Set<Object> tokens = stringRedisTemplate.opsForHash().keys(loginKey);
+
+        if (!tokens.isEmpty() && Boolean.TRUE.equals(stringRedisTemplate.expire(loginKey, 30L, TimeUnit.DAYS))) {
+            return new UserLoginRespDTO(tokens.iterator().next().toString());
         }
 
         String token = UUID.randomUUID().toString();

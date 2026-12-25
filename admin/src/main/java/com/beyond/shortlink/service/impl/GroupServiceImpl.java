@@ -18,6 +18,10 @@ import com.beyond.shortlink.dto.resp.ShortLinkGroupRespDTO;
 import com.beyond.shortlink.remote.ShortLinkRemoteService;
 import com.beyond.shortlink.remote.dto.resp.ShortLinkGroupCountQueryRespDTO;
 import com.beyond.shortlink.service.GroupService;
+import lombok.RequiredArgsConstructor;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,11 +29,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static com.beyond.shortlink.common.constant.RedisCacheConstant.LOCK_GROUP_CREATE_KEY;
+
 /**
  * 短链接分组接口实现层
  */
 @Service
+@RequiredArgsConstructor
 public class GroupServiceImpl extends ServiceImpl<GroupMapper, GroupDO> implements GroupService {
+
+    private final RedissonClient redissonClient;
+
+    @Value("${short-link.group.max-num}")
+    private Integer groupMaxNum;
+
 
     /**
      * 后续重构为 SpringCloud Feign 调用
@@ -44,12 +57,47 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, GroupDO> implemen
 
     @Override
     public void saveGroup(String username, String groupName) {
-        String gid;
-        do {
-            gid = RandomUtil.randomString(6);
-        } while (hasGid(username, gid));
 
-        baseMapper.insert(GroupDO.builder().username(username).gid(gid).name(groupName).sortOrder(0).build());
+        // 1. 获取用户维度分布式锁
+        RLock lock = redissonClient.getLock(
+                String.format(LOCK_GROUP_CREATE_KEY, username));
+
+        lock.lock();
+
+        try {
+            // 2. 查询当前用户未删除的分组数量
+            LambdaQueryWrapper<GroupDO> queryWrapper = Wrappers.lambdaQuery(GroupDO.class)
+                    .eq(GroupDO::getUsername, username)
+                    .eq(GroupDO::getDelFlag, 0);
+
+            Long groupCount = baseMapper.selectCount(queryWrapper);
+
+            // 3. 判断是否达到分组数量上限
+            if (groupCount >= groupMaxNum) {
+                throw new ClientException(
+                        String.format("已达到最大分组数量：%d", groupMaxNum));
+            }
+
+            // 4. 生成唯一分组标识
+            String gid;
+
+            do {
+                gid = RandomUtil.randomString(6);
+            } while (hasGid(username, gid));
+
+            // 5. 创建分组
+            GroupDO groupDO = GroupDO.builder()
+                    .username(username)
+                    .gid(gid)
+                    .name(groupName)
+                    .sortOrder(0)
+                    .build();
+
+            baseMapper.insert(groupDO);
+
+        } finally {
+            lock.unlock();
+        }
     }
 
 
