@@ -3,6 +3,7 @@ package com.beyond.shortlink.service;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.beyond.shortlink.dao.entity.LinkDO;
+import com.beyond.shortlink.dto.biz.ShortLinkStatsRecordDTO;
 import com.beyond.shortlink.dto.req.ShortLinkCreateReqDTO;
 import com.beyond.shortlink.dto.req.ShortLinkPageReqDTO;
 import com.beyond.shortlink.dto.req.ShortLinkUpdateReqDTO;
@@ -64,6 +65,13 @@ public interface ShortLinkService extends IService<LinkDO> {
      * @return 网站标题，获取失败时返回空字符串
      */
     String getTitleByUrl(String url);
+
+    /**
+     * 保存短链接访问统计
+     *
+     * @param statsRecord 访问统计消息
+     */
+    void saveShortLinkStats(ShortLinkStatsRecordDTO statsRecord);
 
 
 

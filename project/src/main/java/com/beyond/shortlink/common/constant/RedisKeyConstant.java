@@ -39,4 +39,22 @@ public class RedisKeyConstant {
     /** 每日 UV、UIP 去重 key，后面拼日期和完整短链接 */
     public static final String SHORT_LINK_STATS_DAILY_UV_KEY = "short-link:stats:uv:daily:";
     public static final String SHORT_LINK_STATS_DAILY_UIP_KEY = "short-link:stats:uip:daily:";
+
+    /**
+     * 短链接访问统计消息队列
+     */
+    public static final String SHORT_LINK_STATS_STREAM_TOPIC_KEY =
+            "short-link:stats:stream";
+
+    /**
+     * 短链接访问统计消费者组
+     */
+    public static final String SHORT_LINK_STATS_STREAM_GROUP_KEY =
+            "short-link:stats:group";
+
+    /**
+     * 短链接统计消息消费幂等标识
+     */
+    public static final String SHORT_LINK_STATS_IDEMPOTENT_KEY =
+            "short-link:stats:idempotent:%s";
 }

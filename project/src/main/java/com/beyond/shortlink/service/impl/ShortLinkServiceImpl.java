@@ -24,12 +24,14 @@ import com.beyond.shortlink.common.enums.ValidDateTypeEnum;
 import com.beyond.shortlink.config.GotoDomainWhiteListConfiguration;
 import com.beyond.shortlink.dao.entity.*;
 import com.beyond.shortlink.dao.mapper.*;
+import com.beyond.shortlink.dto.biz.ShortLinkStatsRecordDTO;
 import com.beyond.shortlink.dto.req.ShortLinkCreateReqDTO;
 import com.beyond.shortlink.dto.req.ShortLinkPageReqDTO;
 import com.beyond.shortlink.dto.req.ShortLinkUpdateReqDTO;
 import com.beyond.shortlink.dto.resp.ShortLinkCreateRespDTO;
 import com.beyond.shortlink.dto.resp.ShortLinkGroupCountQueryRespDTO;
 import com.beyond.shortlink.dto.resp.ShortLinkPageRespDTO;
+import com.beyond.shortlink.mq.producer.ShortLinkStatsSaveProducer;
 import com.beyond.shortlink.service.ShortLinkService;
 import com.beyond.shortlink.toolkit.HashUtil;
 import com.beyond.shortlink.toolkit.LinkUtil;
@@ -45,7 +47,6 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.redisson.api.RBloomFilter;
 import org.redisson.api.RLock;
-import org.redisson.api.RReadWriteLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
@@ -57,9 +58,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.net.URI;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.ZonedDateTime;
+import java.time.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -77,6 +76,11 @@ import static com.beyond.shortlink.common.constant.ShortLinkConstant.AMAP_REMOTE
 public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implements ShortLinkService {
 
     // ==================== 常量与依赖 ====================
+
+    private final ShortLinkStatsSaveProducer shortLinkStatsSaveProducer;
+
+    @Value("${short-link.stats.stream-enabled:false}")
+    private boolean statsStreamEnabled;
 
     /**
      * 原子完成每日去重和过期时间设置，避免只写入集合却未设置过期时间
@@ -401,6 +405,9 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
                     TimeUnit.MILLISECONDS);
 
 
+            // FIXME 为了GID一致性（不让并发的read统计丢失 所以shortLinkStats
+            //  连GID参数都不用了） 也就是说 这里就应该直接跳转没有任何意义让
+            //  用户等待统计
             shortLinkStats(fullShortUrl, request, response);
             //FIXME  这里也神了  应该是短暂允许修改了 linkDO SQL的originLink但是我这里依旧可以跳转
             redirect((HttpServletResponse) response, fullShortUrl, linkDO.getOriginUrl());
@@ -453,16 +460,16 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
 
         AtomicBoolean uvFirstFlag = new AtomicBoolean();
         Cookie[] cookies = ((HttpServletRequest) request).getCookies();
-        AtomicReference<String> uv = new AtomicReference<>();
-        try {
-            String remoteAddr;
-            boolean uipFirstFlag;
-            ZonedDateTime accessTime;
+            AtomicReference<String> uv = new AtomicReference<>();
+            try {
+                String remoteAddr;
+                boolean uipFirstFlag;
+                ZonedDateTime accessTime = ZonedDateTime.now();
             LocalDate today;
             Long dailyUvAdded;
             Long dailyUipAdded;
 
-            // 2. 总 UV 去重（基于 uv Cookie + Redis Set）
+            // 2. 总 UV 去重（基于 uv Cookie + Red is Set）
             Runnable addResponseCookieTask = () -> {
                 uv.set(UUID.fastUUID().toString());
                 Cookie uvCookie = new Cookie("uv", uv.get());
@@ -492,14 +499,12 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
             uipFirstFlag = uipAdded != null && uipAdded > 0L;
 
 
-            if (!incrementLinkStats(fullShortUrl, uvFirstFlag, uipFirstFlag)) return;
-
             // 4. 今日 UV / 今日 UIP 去重（Lua 原子执行 SADD + EXPIREAT）
-            accessTime = ZonedDateTime.now();
-            today = accessTime.toLocalDate();
-            // 多保留一天，保证当天内再次访问不会因提前过期而重复计数。
-            long expireAt = today.plusDays(2).atStartOfDay(accessTime.getZone()).toEpochSecond();
-            dailyUvAdded = stringRedisTemplate.execute(DAILY_STATS_SCRIPT,
+
+                today = accessTime.toLocalDate();
+                // 多保留一天，保证当天内再次访问不会因提前过期而重复计数。
+                long expireAt = today.plusDays(2).atStartOfDay(accessTime.getZone()).toEpochSecond();
+                dailyUvAdded = stringRedisTemplate.execute(DAILY_STATS_SCRIPT,
                     Collections.singletonList(RedisKeyConstant.SHORT_LINK_STATS_DAILY_UV_KEY + today + ":" + fullShortUrl),
                     uv.get(), String.valueOf(expireAt));
             dailyUipAdded = stringRedisTemplate.execute(DAILY_STATS_SCRIPT,
@@ -508,137 +513,274 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
             if (dailyUvAdded == null || dailyUipAdded == null) {
                 throw new IllegalStateException("每日访问统计去重未返回结果");
             }
-            // 5. 更新今日统计表
+            // 5. 封装短链接访问统计消息
+            HttpServletRequest httpRequest = (HttpServletRequest) request;
 
-            linkStatsTodayMapper.incrementTodayStats(fullShortUrl, today,
-                    Long.valueOf(1L).equals(dailyUvAdded) ? 1 : 0,
-                    Long.valueOf(1L).equals(dailyUipAdded) ? 1 : 0);
-
-            // 6. 更新按小时 / 星期统计表
-            Date now = Date.from(accessTime.toInstant());
-            int hour = DateUtil.hour(now, true);
-            Week week = DateUtil.dayOfWeekEnum(now);
-            int weekValue = week.getIso8601Value();
-            LinkAccessStatsDO linkAccessStatsDO = LinkAccessStatsDO.builder()
-                    .pv(1)
-                    .uv(uvFirstFlag.get() ? 1 : 0)
-                    .uip(uipFirstFlag ? 1 : 0)
-                    .hour(hour)
-                    .weekday(weekValue)
+            ShortLinkStatsRecordDTO statsRecord = ShortLinkStatsRecordDTO.builder()
                     .fullShortUrl(fullShortUrl)
-                    .date(now)
+                    .uv(uv.get())
+                    .uvFirstFlag(uvFirstFlag.get())
+                    .uipFirstFlag(uipFirstFlag)
+                    .dailyUvFirstFlag(Long.valueOf(1L).equals(dailyUvAdded))
+                    .dailyUipFirstFlag(Long.valueOf(1L).equals(dailyUipAdded))
+                    .remoteAddr(remoteAddr)
+                    .os(LinkUtil.getOs(httpRequest))
+                    .browser(LinkUtil.getBrowser(httpRequest))
+                    .device(LinkUtil.getDevice(httpRequest))
+                    .network(LinkUtil.getNetwork(httpRequest))
+                    .accessTime(accessTime.toInstant().toEpochMilli())
                     .build();
-            linkAccessStatsMapper.shortLinkStats(linkAccessStatsDO);
-            // 7. 调高德 API 查 IP 归属地并记录地区统计表
-            Map<String, Object> localeParamMap = new HashMap<>();
-            localeParamMap.put("key", statsLocaleAmapKey);
-            localeParamMap.put("ip", remoteAddr);
-            String localeResultStr = HttpUtil.get(AMAP_REMOTE_URL, localeParamMap);
-            JSONObject localeResultObj = JSON.parseObject(localeResultStr);
-            String infoCode = localeResultObj.getString("infocode");
-            String actualProvince = "未知";
-            String actualCity = "未知";
-            if (StrUtil.isNotBlank(infoCode) && StrUtil.equals(infoCode, "10000")) {
-                String province = localeResultObj.getString("province");
-                boolean unknownFlag = StrUtil.equals(province, "[]");
-                LinkLocaleStatsDO linkLocaleStatsDO = LinkLocaleStatsDO.builder()
-                        .province(actualProvince = unknownFlag ? actualProvince : province)
-                        .city(actualCity = unknownFlag ? actualCity : localeResultObj.getString("city"))
-                        .adcode(unknownFlag ? "未知" : localeResultObj.getString("adcode"))
-                        .cnt(1)
-                        .fullShortUrl(fullShortUrl)
-                        .country("中国")
-                        .date(now)
-                        .build();
-                linkLocaleStatsMapper.shortLinkLocaleState(linkLocaleStatsDO);
+
+            // 6. 根据配置选择异步统计或同步统计
+            if (statsStreamEnabled) {
+                shortLinkStatsSaveProducer.send(statsRecord);
+            } else {
+                saveShortLinkStats(statsRecord);
             }
-            // 8. 记录 OS / 浏览器 / 设备 / 网络统计及访问明细日志
-            String os = LinkUtil.getOs((HttpServletRequest) request);
-            LinkOsStatsDO linkOsStatsDO = LinkOsStatsDO.builder()
-                    .os(os)
-                    .cnt(1)
-                    .fullShortUrl(fullShortUrl)
-                    .date(now)
-                    .build();
-            linkOsStatsMapper.shortLinkOsState(linkOsStatsDO);
-            String browser = LinkUtil.getBrowser((HttpServletRequest) request);
-            LinkBrowserStatsDO linkBrowserStatsDO = LinkBrowserStatsDO.builder()
-                    .browser(browser)
-                    .cnt(1)
-                    .fullShortUrl(fullShortUrl)
-                    .date(now)
-                    .build();
-            linkBrowserStatsMapper.shortLinkBrowserState(linkBrowserStatsDO);
-            String device = LinkUtil.getDevice((HttpServletRequest) request);
-            LinkDeviceStatsDO linkDeviceStatsDO = LinkDeviceStatsDO.builder()
-                    .device(device)
-                    .cnt(1)
-                    .fullShortUrl(fullShortUrl)
-                    .date(now)
-                    .build();
-            linkDeviceStatsMapper.shortLinkDeviceState(linkDeviceStatsDO);
-            String network = LinkUtil.getNetwork((HttpServletRequest) request);
-            LinkNetworkStatsDO linkNetworkStatsDO = LinkNetworkStatsDO.builder()
-                    .network(network)
-                    .cnt(1)
-                    .fullShortUrl(fullShortUrl)
-                    .date(now)
-                    .build();
-            linkNetworkStatsMapper.shortLinkNetworkState(linkNetworkStatsDO);
-
-            LinkAccessLogsDO linkAccessLogsDO = LinkAccessLogsDO.builder()
-                    .user(uv.get())
-                    .ip(remoteAddr)
-                    .browser(browser)
-                    .os(os)
-                    .network(network)
-                    .device(device)
-                    .locale(StrUtil.join("-", "中国", actualProvince, actualCity))
-                    .fullShortUrl(fullShortUrl)
-                    .build();
-            linkAccessLogsMapper.insert(linkAccessLogsDO);
         } catch (Throwable ex) {
             log.error("短链接访问量统计异常", ex);
         }
     }
 
 
-    // ==================== 7. 私有辅助方法 ====================
+    /**
+     * 保存短链接访问统计
+     */
+    @Override
+    public void saveShortLinkStats(ShortLinkStatsRecordDTO statsRecord) {
 
-    private boolean incrementLinkStats(String fullShortUrl, AtomicBoolean uvFirstFlag, boolean uipFirstFlag) {
+        String fullShortUrl = statsRecord.getFullShortUrl();
 
-        String gidUpdateLock = String.format(LOCK_GID_UPDATE_KEY, fullShortUrl);
+        // 1. 提前获取 IP 归属地，避免网络请求占用数据库事务和读锁
+        JSONObject localeResult = queryIpLocale(statsRecord.getRemoteAddr());
 
-        RReadWriteLock readWriteLock = redissonClient.getReadWriteLock(gidUpdateLock);
+        // 2. 获取短链接分组读锁
+        String lockKey = String.format(LOCK_GID_UPDATE_KEY, fullShortUrl);
 
-        RLock readLock = readWriteLock.readLock();
+        RLock readLock = redissonClient.getReadWriteLock(lockKey).readLock();
 
         readLock.lock();
 
         try {
-
-            LambdaQueryWrapper<LinkGotoDO> queryWrapper = Wrappers.lambdaQuery(LinkGotoDO.class)
-                    .eq(LinkGotoDO::getFullShortUrl, fullShortUrl);
-
-            LinkGotoDO linkGotoDO = linkGotoMapper.selectOne(queryWrapper);
-
-            if (linkGotoDO == null) {
-                log.warn("短链接路由不存在，无法记录访问统计：{}", fullShortUrl);
-                return false;
-            }
-
-            String gid = linkGotoDO.getGid();
-
-            int updated = baseMapper.incrementLinkStats(gid, fullShortUrl,
-                    uvFirstFlag.get() ? 1 : 0, uipFirstFlag ? 1 : 0);
-            if (updated == 0) {
-                log.warn("短链接记录不存在，无法记录访问统计：{}，分组：{}", fullShortUrl, gid);
-                return false;
-            }
-            return true;
+            // 3. 在同一个事务内执行统计落库
+            transactionTemplate.executeWithoutResult(status -> {
+                doSaveShortLinkStats(statsRecord, localeResult);
+            });
         } finally {
             readLock.unlock();
         }
+    }
+
+    // ==================== 7. 私有辅助方法 ====================
+
+    /**
+     * 查询 IP 归属地
+     */
+    private JSONObject queryIpLocale(String remoteAddr) {
+
+        try {
+            Map<String, Object> localeParamMap = new HashMap<>();
+
+            localeParamMap.put("key", statsLocaleAmapKey);
+            localeParamMap.put("ip", remoteAddr);
+
+            String localeResultStr = HttpUtil.get(
+                    AMAP_REMOTE_URL,
+                    localeParamMap,
+                    3000
+            );
+
+            JSONObject result = JSON.parseObject(localeResultStr);
+
+            return result == null ? new JSONObject() : result;
+
+        } catch (Exception ex) {
+            log.warn("IP 归属地查询失败", ex);
+            return new JSONObject();
+        }
+    }
+
+    private boolean incrementLinkStats(String fullShortUrl,
+                                       boolean uvFirstFlag, boolean uipFirstFlag) {
+        LinkGotoDO linkGotoDO = linkGotoMapper.selectOne(
+                Wrappers.lambdaQuery(LinkGotoDO.class)
+                        .eq(LinkGotoDO::getFullShortUrl,
+                                fullShortUrl));
+        if (linkGotoDO == null) {
+            log.warn("短链接路由不存在，无法记录访问统计：{}",
+                    fullShortUrl);
+            return false;
+        }
+
+        String gid = linkGotoDO.getGid();
+        int updated = baseMapper.incrementLinkStats(
+                gid, fullShortUrl, uvFirstFlag ? 1 : 0,
+                uipFirstFlag ? 1 : 0);
+        if (updated == 0) {
+            log.warn("短链接记录不存在，无法记录访问统计：{}，分组：{}", fullShortUrl, gid);
+            return false;
+        }
+        return true;
+    }
+
+
+
+    /**
+     * 执行短链接访问统计落库
+     */
+    private void doSaveShortLinkStats(ShortLinkStatsRecordDTO statsRecord,
+                                      JSONObject localeResultObj) {
+
+        // 1. 提取消息中的访问数据
+        String fullShortUrl = statsRecord.getFullShortUrl();
+        String remoteAddr = statsRecord.getRemoteAddr();
+
+        boolean uvFirstFlag = Boolean.TRUE.equals(statsRecord.getUvFirstFlag());
+        boolean uipFirstFlag = Boolean.TRUE.equals(statsRecord.getUipFirstFlag());
+
+        // 2. 使用用户实际访问时间
+        ZonedDateTime accessTime = Instant.ofEpochMilli(
+                statsRecord.getAccessTime()
+        ).atZone(ZoneId.systemDefault());
+
+        LocalDate today = accessTime.toLocalDate();
+
+        Date now = Date.from(accessTime.toInstant());
+
+
+        // 3. 更新累计 PV、UV、UIP
+        if (!incrementLinkStats(fullShortUrl, uvFirstFlag,
+                uipFirstFlag)) {
+            throw new ServiceException("短链接累计访问统计更新失败");
+        }
+
+        // 4. 更新今日统计
+        linkStatsTodayMapper.incrementTodayStats(
+                fullShortUrl,
+                today,
+                Boolean.TRUE.equals(statsRecord.getDailyUvFirstFlag()) ? 1 : 0,
+                Boolean.TRUE.equals(statsRecord.getDailyUipFirstFlag()) ? 1 : 0
+        );
+
+        // 5. 更新按小时、星期统计
+        int hour = DateUtil.hour(now, true);
+        Week week = DateUtil.dayOfWeekEnum(now);
+        int weekValue = week.getIso8601Value();
+
+        LinkAccessStatsDO linkAccessStatsDO = LinkAccessStatsDO.builder()
+                .pv(1)
+                .uv(uvFirstFlag ? 1 : 0)
+                .uip(uipFirstFlag ? 1 : 0)
+                .hour(hour)
+                .weekday(weekValue)
+                .fullShortUrl(fullShortUrl)
+                .date(now)
+                .build();
+
+        linkAccessStatsMapper.shortLinkStats(linkAccessStatsDO);
+
+        // 6. 更新地区统计
+        String infoCode = localeResultObj == null ? null :
+                localeResultObj.getString("infocode");
+        String actualProvince = "未知";
+        String actualCity = "未知";
+        String actualAdcode = "未知";
+
+        if (StrUtil.equals(infoCode, "10000")) {
+            String province = localeResultObj.getString("province");
+            String city = localeResultObj.getString("city");
+            String adcode = localeResultObj.getString("adcode");
+
+            if (StrUtil.isNotBlank(province) &&
+                    !StrUtil.equals(province, "[]")) {
+                actualProvince = province;
+            }
+            if (StrUtil.isNotBlank(city) && !StrUtil.equals(city,
+                    "[]")) {
+                actualCity = city;
+            }
+            if (StrUtil.isNotBlank(adcode) && !StrUtil.equals(adcode,
+                    "[]")) {
+                actualAdcode = adcode;
+            }
+        }
+
+        LinkLocaleStatsDO linkLocaleStatsDO =
+                LinkLocaleStatsDO.builder()
+                        .province(actualProvince)
+                        .city(actualCity)
+                        .adcode(actualAdcode)
+                        .cnt(1)
+                        .fullShortUrl(fullShortUrl)
+                        .country("中国")
+                        .date(now)
+                        .build();
+        linkLocaleStatsMapper.shortLinkLocaleState(linkLocaleStatsDO);
+
+        // 7. 更新操作系统统计
+        String os = statsRecord.getOs();
+
+        LinkOsStatsDO linkOsStatsDO = LinkOsStatsDO.builder()
+                .os(os)
+                .cnt(1)
+                .fullShortUrl(fullShortUrl)
+                .date(now)
+                .build();
+
+        linkOsStatsMapper.shortLinkOsState(linkOsStatsDO);
+
+        // 8. 更新浏览器统计
+        String browser = statsRecord.getBrowser();
+
+        LinkBrowserStatsDO linkBrowserStatsDO = LinkBrowserStatsDO.builder()
+                .browser(browser)
+                .cnt(1)
+                .fullShortUrl(fullShortUrl)
+                .date(now)
+                .build();
+
+        linkBrowserStatsMapper.shortLinkBrowserState(linkBrowserStatsDO);
+
+        // 9. 更新设备统计
+        String device = statsRecord.getDevice();
+
+        LinkDeviceStatsDO linkDeviceStatsDO = LinkDeviceStatsDO.builder()
+                .device(device)
+                .cnt(1)
+                .fullShortUrl(fullShortUrl)
+                .date(now)
+                .build();
+
+        linkDeviceStatsMapper.shortLinkDeviceState(linkDeviceStatsDO);
+
+        // 10. 更新网络统计
+        String network = statsRecord.getNetwork();
+
+        LinkNetworkStatsDO linkNetworkStatsDO = LinkNetworkStatsDO.builder()
+                .network(network)
+                .cnt(1)
+                .fullShortUrl(fullShortUrl)
+                .date(now)
+                .build();
+
+        linkNetworkStatsMapper.shortLinkNetworkState(linkNetworkStatsDO);
+
+        // 11. 保存访问明细
+        LinkAccessLogsDO linkAccessLogsDO = LinkAccessLogsDO.builder()
+                .user(statsRecord.getUv())
+                .ip(remoteAddr)
+                .browser(browser)
+                .os(os)
+                .network(network)
+                .device(device)
+                .locale(StrUtil.join("-", "中国", actualProvince, actualCity))
+                .fullShortUrl(fullShortUrl)
+                .build();
+
+        // 使用实际访问时间，避免消息积压导致日志时间错误
+        linkAccessLogsDO.setCreateTime(accessTime.toLocalDateTime());
+
+        linkAccessLogsMapper.insert(linkAccessLogsDO);
     }
 
     /**
