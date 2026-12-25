@@ -852,7 +852,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
         }
         throw new ServiceException("短链接频繁生成，请稍后再试");
         //这里就是只是 生成短链接的短码 没有过Bloom 所以会重复
-        // 怎么重复？ 1 真重复 （并发撞码  我知道什么意思  不要在这里废话） A， B base62 之后还就是一样的 2 假重复bloom要满了
+        // 怎么重复？ 1 真重复 （并发撞码 ） A， B base62 之后还就是一样的 2 假重复bloom要满了
         // bloom说没有那是真没有 因为属于自己的部分空位还在  但是说有
         // 那就不一定了  也许已经满了 那不管那个也是重复了的结果
         // 2 ---->  后台任务解决
