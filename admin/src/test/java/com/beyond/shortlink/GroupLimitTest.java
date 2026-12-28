@@ -3,6 +3,7 @@ package com.beyond.shortlink;
 import com.beyond.shortlink.common.convention.exception.ClientException;
 import com.beyond.shortlink.dao.entity.GroupDO;
 import com.beyond.shortlink.dao.mapper.GroupMapper;
+import com.beyond.shortlink.remote.ShortLinkRemoteService;
 import com.beyond.shortlink.service.impl.GroupServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,7 +19,8 @@ class GroupLimitTest {
     private final GroupMapper mapper = mock(GroupMapper.class);
     private final RedissonClient client = mock(RedissonClient.class);
     private final RLock lock = mock(RLock.class);
-    private final GroupServiceImpl service = new GroupServiceImpl(client);
+    private final ShortLinkRemoteService shortLinkRemoteService = mock(ShortLinkRemoteService.class);
+    private final GroupServiceImpl service = new GroupServiceImpl(client, shortLinkRemoteService);
 
     @BeforeEach
     void setUp() {

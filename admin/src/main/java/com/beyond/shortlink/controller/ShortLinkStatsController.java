@@ -23,11 +23,7 @@ public class ShortLinkStatsController {
 
     private final GroupService groupService;
 
-    /**
-     * 后续重构为 SpringCloud Feign 调用
-     */
-    ShortLinkRemoteService shortLinkRemoteService = new ShortLinkRemoteService() {
-    };
+    private final ShortLinkRemoteService shortLinkRemoteService;
 
     /**
      * 访问单个短链接指定时间内监控数据
