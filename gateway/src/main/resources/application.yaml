@@ -1,2 +1,21 @@
 server:
   port: 8000
+  forward-headers-strategy: none
+
+spring:
+  application:
+    name: short-link-gateway
+
+  cloud:
+    nacos:
+      discovery:
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+
+    gateway:
+      routes:
+
+        # 短链接后管服务
+        - id: short-link-admin
+          uri: lb://short-link-admin
+          predicates:
+            - Path=/api/short-link/admin/**
