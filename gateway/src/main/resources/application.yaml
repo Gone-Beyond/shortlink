@@ -6,6 +6,15 @@ spring:
   application:
     name: short-link-gateway
 
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
+      database: 1
+      connect-timeout: 2s
+      timeout: 2s
+
   cloud:
     nacos:
       discovery:
@@ -19,3 +28,9 @@ spring:
           uri: lb://short-link-admin
           predicates:
             - Path=/api/short-link/admin/**
+          filters:
+            - name: TokenValidate
+
+short-link:
+  gateway:
+    secret: ${SHORT_LINK_GATEWAY_SECRET}

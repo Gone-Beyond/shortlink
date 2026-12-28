@@ -4,6 +4,7 @@ import cn.hutool.json.JSONUtil;
 import com.beyond.shortlink.common.convention.result.Results;
 import com.beyond.shortlink.config.UserFlowRiskControlConfiguration;
 import jakarta.servlet.*;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -11,6 +12,7 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.util.StringUtils;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -45,11 +47,17 @@ public class UserFlowRiskControlFilter implements Filter {
                          ServletResponse servletResponse,
                          FilterChain filterChain) throws IOException, ServletException {
 
+        HttpServletRequest request = (HttpServletRequest) servletRequest;
         HttpServletResponse httpResponse = (HttpServletResponse) servletResponse;
+
+        String clientIp = request.getHeader("X-Client-Ip");
+        if (!StringUtils.hasText(clientIp)) {
+            clientIp = request.getRemoteAddr();
+        }
 
         String identity = Optional.ofNullable(UserContext.getUsername())
                 .map(username -> "user:" + username)
-                .orElse("ip:" + servletRequest.getRemoteAddr());
+                .orElse("ip:" + clientIp);
 
         String key = String.format(USER_FLOW_RISK_CONTROL_KEY, identity);
 

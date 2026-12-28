@@ -26,6 +26,9 @@ spring:
       password: ${DEV_PASSWORD}
       database: 1
 short-link:
+  gateway:
+    secret: ${SHORT_LINK_GATEWAY_SECRET}
+
   group:
     max-num: 20
 

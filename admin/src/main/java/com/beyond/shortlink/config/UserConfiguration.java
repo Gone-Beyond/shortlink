@@ -2,6 +2,7 @@ package com.beyond.shortlink.config;
 
 import com.beyond.shortlink.common.biz.user.UserFlowRiskControlFilter;
 import com.beyond.shortlink.common.biz.user.UserTransmitFilter;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -15,9 +16,10 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 public class UserConfiguration {
 
     @Bean
-    public FilterRegistrationBean<UserTransmitFilter> globalUserTransmitFilter(StringRedisTemplate stringRedisTemplate) {
+    public FilterRegistrationBean<UserTransmitFilter> globalUserTransmitFilter(
+            @Value("${short-link.gateway.secret}") String gatewaySecret) {
         FilterRegistrationBean<UserTransmitFilter> registration = new FilterRegistrationBean<>();
-        registration.setFilter(new UserTransmitFilter(stringRedisTemplate));
+        registration.setFilter(new UserTransmitFilter(gatewaySecret));
         registration.addUrlPatterns("/*");
         registration.setOrder(0);
         return registration;
