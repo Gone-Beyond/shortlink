@@ -4,6 +4,7 @@ import cn.hutool.json.JSONUtil;
 import com.beyond.shortlink.dto.biz.ShortLinkStatsRecordDTO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -14,12 +15,14 @@ import static com.beyond.shortlink.common.constant.RedisKeyConstant.SHORT_LINK_S
 
 
 @Slf4j
+@Profile("!rocketmq")
 @Component
 @RequiredArgsConstructor
-public class ShortLinkStatsSaveProducer {
+public class ShortLinkStatsSaveProducer implements ShortLinkStatsProducer {
 
     private final StringRedisTemplate stringRedisTemplate;
 
+    @Override
     public void send(ShortLinkStatsRecordDTO statsRecord){
 
         String json = JSONUtil.toJsonStr(statsRecord);

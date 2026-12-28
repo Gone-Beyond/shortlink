@@ -6,6 +6,7 @@ import com.beyond.shortlink.mq.idempotent.MessageQueueIdempotentHandler;
 import com.beyond.shortlink.service.ShortLinkService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.stream.StreamListener;
@@ -18,6 +19,7 @@ import static com.beyond.shortlink.common.constant.RedisKeyConstant.SHORT_LINK_S
  * 短链接访问统计消息消费者
  */
 @Slf4j
+@Profile("!rocketmq")
 @Component
 @RequiredArgsConstructor
 public class ShortLinkStatsSaveConsumer

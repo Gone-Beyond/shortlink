@@ -1,0 +1,13 @@
+# 只在激活 rocketmq profile 时加载
+rocketmq:
+  name-server: ${ROCKETMQ_NAMESRV:127.0.0.1:9876}
+  producer:
+    group: shortlink_stats_dev_producer
+    send-message-timeout: 3000
+    retry-times-when-send-failed: 1
+
+short-link:
+  stats:
+    stream-enabled: true
+    topic: shortlink_stats_dev
+    consumer-group: shortlink_stats_dev_consumer
