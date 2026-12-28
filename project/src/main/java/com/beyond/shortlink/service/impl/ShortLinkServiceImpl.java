@@ -31,7 +31,7 @@ import com.beyond.shortlink.dto.req.ShortLinkUpdateReqDTO;
 import com.beyond.shortlink.dto.resp.ShortLinkCreateRespDTO;
 import com.beyond.shortlink.dto.resp.ShortLinkGroupCountQueryRespDTO;
 import com.beyond.shortlink.dto.resp.ShortLinkPageRespDTO;
-import com.beyond.shortlink.mq.producer.ShortLinkStatsSaveProducer;
+import com.beyond.shortlink.mq.producer.ShortLinkStatsProducer;
 import com.beyond.shortlink.service.ShortLinkService;
 import com.beyond.shortlink.toolkit.HashUtil;
 import com.beyond.shortlink.toolkit.LinkUtil;
@@ -52,6 +52,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -77,7 +78,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
 
     // ==================== 常量与依赖 ====================
 
-    private final ShortLinkStatsSaveProducer shortLinkStatsSaveProducer;
+
 
     @Value("${short-link.stats.stream-enabled:false}")
     private boolean statsStreamEnabled;
@@ -89,6 +90,8 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
             "local added = redis.call('SADD', KEYS[1], ARGV[1]); " +
                     "redis.call('EXPIREAT', KEYS[1], ARGV[2]); return added", Long.class);
 
+    private final ShortLinkStatsProducer shortLinkStatsSaveProducer;
+    private final JdbcTemplate jdbcTemplate;
     private final RBloomFilter<String> shortUriCreateCachePenetrationBloomFilter;
     private final LinkGotoMapper linkGotoMapper;
     private final StringRedisTemplate stringRedisTemplate;
@@ -517,6 +520,7 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
             HttpServletRequest httpRequest = (HttpServletRequest) request;
 
             ShortLinkStatsRecordDTO statsRecord = ShortLinkStatsRecordDTO.builder()
+                    .eventId(UUID.fastUUID().toString())
                     .fullShortUrl(fullShortUrl)
                     .uv(uv.get())
                     .uvFirstFlag(uvFirstFlag.get())
@@ -564,6 +568,31 @@ public class ShortLinkServiceImpl extends ServiceImpl<LinkMapper, LinkDO> implem
         try {
             // 3. 在同一个事务内执行统计落库
             transactionTemplate.executeWithoutResult(status -> {
+
+                // 消费记录与统计业务共用一个数据库事务
+                if (StrUtil.isNotBlank(statsRecord.getEventId())) {
+
+                    try {
+
+                        jdbcTemplate.update(
+                                """
+                                INSERT INTO t_link_stats_event (event_id)
+                                VALUES (?)
+                                """,
+                                statsRecord.getEventId()
+                        );
+
+                    } catch (DuplicateKeyException duplicate) {
+
+                        // 同一次访问事件已经提交成功
+                        log.debug(
+                                "跳过已提交的访问事件 {}",
+                                statsRecord.getEventId()
+                        );
+
+                        return;
+                    }
+                }
                 doSaveShortLinkStats(statsRecord, localeResult);
             });
         } finally {

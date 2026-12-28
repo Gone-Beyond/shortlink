@@ -9,6 +9,7 @@ import org.redisson.api.RedissonClient;
 import org.redisson.api.StreamMessageId;
 import org.redisson.client.codec.StringCodec;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.connection.stream.StreamRecords;
@@ -26,6 +27,7 @@ import static com.beyond.shortlink.common.constant.RedisKeyConstant.SHORT_LINK_S
  * 短链接访问统计未确认消息恢复任务
  */
 @Slf4j
+@Profile("!rocketmq")
 @Component
 @RequiredArgsConstructor
 @ConditionalOnProperty(

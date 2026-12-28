@@ -3,6 +3,7 @@ package com.beyond.shortlink.initialize;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.InitializingBean;
+import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.connection.stream.ReadOffset;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -15,6 +16,7 @@ import static com.beyond.shortlink.common.constant.RedisKeyConstant.SHORT_LINK_S
  * 初始化短链接访问统计 Stream 和消费者组
  */
 @Slf4j
+@Profile("!rocketmq")
 @Component
 @RequiredArgsConstructor
 public class ShortLinkStatsStreamInitializeTask implements InitializingBean {

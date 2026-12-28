@@ -5,6 +5,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.DependsOn;
+import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.connection.stream.Consumer;
 import org.springframework.data.redis.connection.stream.MapRecord;
@@ -22,6 +23,7 @@ import static com.beyond.shortlink.common.constant.RedisKeyConstant.SHORT_LINK_S
 /**
  * Redis Stream 消息监听配置
  */
+@Profile("!rocketmq")
 @Configuration
 @EnableScheduling
 public class RedisStreamConfiguration {

@@ -15,6 +15,12 @@ import lombok.NoArgsConstructor;
 public class ShortLinkStatsRecordDTO {
 
     /**
+     * 访问事件唯一标识
+     * 同一次访问产生的消息在重复投递时保持不变
+     */
+    private String eventId;
+
+    /**
      * 完整短链接
      */
     private String fullShortUrl;
