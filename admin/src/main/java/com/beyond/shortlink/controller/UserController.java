@@ -1,6 +1,8 @@
 package com.beyond.shortlink.controller;
 
 import cn.hutool.core.bean.BeanUtil;
+import com.beyond.shortlink.common.biz.user.UserContext;
+import com.beyond.shortlink.common.convention.exception.ClientException;
 import com.beyond.shortlink.common.convention.result.Result;
 import com.beyond.shortlink.common.convention.result.Results;
 import com.beyond.shortlink.dto.req.UserLoginReqDTO;
@@ -12,6 +14,8 @@ import com.beyond.shortlink.dto.resp.UserLoginRespDTO;
 import com.beyond.shortlink.service.UserService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.Objects;
 
 /**
  * 用户管理控制层
@@ -27,6 +31,7 @@ public class UserController {
      */
     @GetMapping("/api/short-link/admin/v1/user/{username}")
     public Result<UserDTO> getUserByUsername(@PathVariable("username") String username) {
+        checkCurrentUser(username);
         return Results.success(userService.getUserByUsername(username));
     }
 
@@ -35,6 +40,7 @@ public class UserController {
      */
     @GetMapping("/api/short-link/admin/v1/actual/user/{username}")
     public Result<UserActualRespDTO> getActualUserByUsername(@PathVariable("username") String username) {
+        checkCurrentUser(username);
         return Results.success(BeanUtil.toBean(userService.getUserByUsername(username), UserActualRespDTO.class));
     }
 
@@ -90,6 +96,23 @@ public class UserController {
         userService.logout(username, token);
         return Results.success();
 
+    }
+
+
+    /**
+     * 校验当前登录用户是否有权查询目标用户的资料。
+     *
+     * @param username 目标用户名
+     */
+    private void checkCurrentUser(String username) {
+
+        String currentUsername = UserContext.getUsername();
+
+        if (currentUsername == null
+                || !Objects.equals(currentUsername, username)) {
+
+            throw new ClientException("无权访问该用户信息");
+        }
     }
 
 

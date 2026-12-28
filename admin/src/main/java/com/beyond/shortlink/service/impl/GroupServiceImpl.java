@@ -22,6 +22,7 @@ import lombok.RequiredArgsConstructor;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,64 +39,94 @@ import static com.beyond.shortlink.common.constant.RedisCacheConstant.LOCK_GROUP
 @RequiredArgsConstructor
 public class GroupServiceImpl extends ServiceImpl<GroupMapper, GroupDO> implements GroupService {
 
+    /**
+     * 随机生成分组标识的最大尝试次数
+     */
+    private static final int GID_MAX_RETRY = 5;
+
     private final RedissonClient redissonClient;
+    private final ShortLinkRemoteService shortLinkRemoteService;
 
     @Value("${short-link.group.max-num}")
     private Integer groupMaxNum;
-
-
-    /**
-     * 后续重构为 SpringCloud Feign 调用
-     */
-    ShortLinkRemoteService shortLinkRemoteService = new ShortLinkRemoteService() {
-    };
 
     @Override
     public void saveGroup(String groupName) {
         saveGroup(UserContext.getUsername(), groupName);
     }
 
+    /**
+     * 为指定用户创建短链接分组。
+     *
+     * @param username  用户名
+     * @param groupName 分组名称
+     */
     @Override
     public void saveGroup(String username, String groupName) {
 
-        // 1. 获取用户维度分布式锁
+        // 同一个用户串行创建分组，防止并发突破数量上限
         RLock lock = redissonClient.getLock(
-                String.format(LOCK_GROUP_CREATE_KEY, username));
+                String.format(LOCK_GROUP_CREATE_KEY, username)
+        );
 
         lock.lock();
 
         try {
-            // 2. 查询当前用户未删除的分组数量
-            LambdaQueryWrapper<GroupDO> queryWrapper = Wrappers.lambdaQuery(GroupDO.class)
-                    .eq(GroupDO::getUsername, username)
-                    .eq(GroupDO::getDelFlag, 0);
+
+            // 1. 查询当前用户有效分组数量
+            LambdaQueryWrapper<GroupDO> queryWrapper =
+                    Wrappers.lambdaQuery(GroupDO.class)
+                            .eq(GroupDO::getUsername, username)
+                            .eq(GroupDO::getDelFlag, 0);
 
             Long groupCount = baseMapper.selectCount(queryWrapper);
 
-            // 3. 判断是否达到分组数量上限
+            // 2. 校验分组数量上限
             if (groupCount >= groupMaxNum) {
                 throw new ClientException(
-                        String.format("已达到最大分组数量：%d", groupMaxNum));
+                        String.format(
+                                "已达到最大分组数量：%d",
+                                groupMaxNum
+                        )
+                );
             }
 
-            // 4. 生成唯一分组标识
-            String gid;
+            // 3. 生成随机 gid，交给数据库唯一索引处理并发冲突
+            for (int i = 0; i < GID_MAX_RETRY; i++) {
 
-            do {
-                gid = RandomUtil.randomString(6);
-            } while (hasGid(username, gid));
+                String gid = RandomUtil.randomString(6);
 
-            // 5. 创建分组
-            GroupDO groupDO = GroupDO.builder()
-                    .username(username)
-                    .gid(gid)
-                    .name(groupName)
-                    .sortOrder(0)
-                    .build();
+                GroupDO groupDO = GroupDO.builder()
+                        .username(username)
+                        .gid(gid)
+                        .name(groupName)
+                        .sortOrder(0)
+                        .build();
 
-            baseMapper.insert(groupDO);
+                try {
+
+                    baseMapper.insert(groupDO);
+
+                    // 创建成功，结束重试
+                    return;
+
+                } catch (DuplicateKeyException ex) {
+
+                    // 只对 gid 冲突进行重试
+                    // 其他唯一约束冲突应当保留原始异常
+                    if (!isGidConflict(ex)) {
+                        throw ex;
+                    }
+                }
+            }
+
+            // 4. 多次生成失败，避免无限循环
+            throw new ClientException(
+                    "分组标识生成失败，请稍后重试"
+            );
 
         } finally {
+
             lock.unlock();
         }
     }
@@ -220,11 +251,18 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, GroupDO> implemen
                 .toList();
     }
 
-    private boolean hasGid(String username, String gid) {
-        return baseMapper
-                .exists(Wrappers.lambdaQuery(GroupDO.class)
-                        .eq(GroupDO::getUsername, username)
-                        .eq(GroupDO::getGid, gid));
+
+    /**
+     * 判断数据库唯一约束冲突是否来自 gid 唯一索引。
+     *
+     * @param ex 数据库重复键异常
+     * @return 是否为 gid 冲突
+     */
+    private boolean isGidConflict(DuplicateKeyException ex) {
+
+        String message = ex.getMostSpecificCause().getMessage();
+
+        return message != null && message.contains("uk_gid");
     }
 
 

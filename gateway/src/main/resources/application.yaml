@@ -1,2 +1,36 @@
 server:
   port: 8000
+  forward-headers-strategy: none
+
+spring:
+  application:
+    name: short-link-gateway
+
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
+      database: 1
+      connect-timeout: 2s
+      timeout: 2s
+
+  cloud:
+    nacos:
+      discovery:
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+
+    gateway:
+      routes:
+
+        # 短链接后管服务
+        - id: short-link-admin
+          uri: lb://short-link-admin
+          predicates:
+            - Path=/api/short-link/admin/**
+          filters:
+            - name: TokenValidate
+
+short-link:
+  gateway:
+    secret: ${SHORT_LINK_GATEWAY_SECRET}

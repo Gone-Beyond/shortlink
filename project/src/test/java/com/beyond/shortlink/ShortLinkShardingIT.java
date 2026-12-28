@@ -24,11 +24,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 
 /**
  * 依赖本地 MySQL、Redis 和已排除出 Git 的开发配置，显式指定测试类运行。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "spring.cloud.nacos.discovery.enabled=false")
 class ShortLinkShardingIT {
 
     @Autowired
@@ -76,6 +77,7 @@ class ShortLinkShardingIT {
         try {
             JsonNode response = restTemplate.postForObject("/api/short-link/v1/create", request(gid), JsonNode.class);
             assertNotEquals("0", response.path("code").asText());
+            verify(linkGotoMapper).insert(any(LinkGotoDO.class));
             assertEquals(0L, linkMapper.selectCount(Wrappers.lambdaQuery(LinkDO.class).eq(LinkDO::getGid, gid)));
         } finally {
             deleteLinks(gid);
@@ -109,7 +111,7 @@ class ShortLinkShardingIT {
     private ShortLinkCreateReqDTO request(String gid) {
         ShortLinkCreateReqDTO request = new ShortLinkCreateReqDTO();
         request.setDomain("sharding-it.invalid");
-        request.setOriginUrl("https://example.com");
+        request.setOriginUrl("https://baidu.com");
         request.setGid(gid);
         request.setCreatedType(1);
         request.setValidDateType(0);

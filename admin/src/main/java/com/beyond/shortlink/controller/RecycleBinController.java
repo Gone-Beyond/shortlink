@@ -24,12 +24,7 @@ public class RecycleBinController {
 
     private final GroupService groupService;
 
-    /**
-     * 后续重构为 OpenFeign 调用
-     */
-    private final ShortLinkRemoteService shortLinkRemoteService =
-            new ShortLinkRemoteService() {
-            };
+    private final ShortLinkRemoteService shortLinkRemoteService;
 
     /**
      * 将短链接移入回收站
