@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3"><hashTree>
+<TestPlan guiclass='TestPlanGui' testclass='TestPlan' enabled='true' testname="Local redirect"><elementProp name="TestPlan.user_defined_variables" elementType="Arguments"><collectionProp name="Arguments.arguments"/></elementProp></TestPlan><hashTree>
+<ThreadGroup guiclass='ThreadGroupGui' testclass='ThreadGroup' enabled='true' testname="Hot link">
+<stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+<elementProp name="ThreadGroup.main_controller" elementType="LoopController"><boolProp name="LoopController.continue_forever">false</boolProp><stringProp name="LoopController.loops">${__P(loops,300)}</stringProp></elementProp>
+<stringProp name="ThreadGroup.num_threads">${__P(threads,10)}</stringProp><stringProp name="ThreadGroup.ramp_time">${__P(ramp,0)}</stringProp>
+<boolProp name="ThreadGroup.scheduler">false</boolProp><stringProp name="ThreadGroup.duration">${__P(seconds,100)}</stringProp><boolProp name="ThreadGroup.same_user_on_next_iteration">true</boolProp>
+</ThreadGroup><hashTree>
+<HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Thread visitor" enabled="true"><collectionProp name="HeaderManager.headers"><elementProp name="Cookie" elementType="Header"><stringProp name="Header.name">Cookie</stringProp><stringProp name="Header.value">uv=${__P(run,test)}-${__threadNum}</stringProp></elementProp></collectionProp></HeaderManager><hashTree/>
+<HTTPSamplerProxy guiclass='HttpTestSampleGui' testclass='HTTPSamplerProxy' enabled='true' testname="redirect">
+<elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"/></elementProp>
+<stringProp name="HTTPSampler.domain">127.0.0.1</stringProp><stringProp name="HTTPSampler.port">18001</stringProp><stringProp name="HTTPSampler.protocol">http</stringProp>
+<stringProp name="HTTPSampler.path">/Bench001</stringProp><stringProp name="HTTPSampler.method">GET</stringProp>
+<boolProp name="HTTPSampler.follow_redirects">false</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+<stringProp name="HTTPSampler.connect_timeout">2000</stringProp><stringProp name="HTTPSampler.response_timeout">10000</stringProp>
+</HTTPSamplerProxy><hashTree>
+<ResponseAssertion guiclass='AssertionGui' testclass='ResponseAssertion' enabled='true' testname="302"><collectionProp name="Asserion.test_strings"><stringProp name="1">302</stringProp></collectionProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/>
+<ResponseAssertion guiclass='AssertionGui' testclass='ResponseAssertion' enabled='true' testname="Correct destination"><collectionProp name="Asserion.test_strings"><stringProp name="2">(?im)^Location: https://example\.invalid/bench\r?$</stringProp></collectionProp><stringProp name="Assertion.test_field">Assertion.response_headers</stringProp><intProp name="Assertion.test_type">2</intProp></ResponseAssertion><hashTree/>
+</hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>

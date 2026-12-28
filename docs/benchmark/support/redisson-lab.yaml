@@ -1,0 +1,7 @@
+singleServerConfig:
+  address: "redis://127.0.0.1:16379"
+  database: 1
+  connectionMinimumIdleSize: 16
+  connectionPoolSize: 40
+  subscriptionConnectionMinimumIdleSize: 1
+  subscriptionConnectionPoolSize: 4
